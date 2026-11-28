@@ -7,8 +7,7 @@
   "description": "Zero-ID server SDK for Node.js, Workers, Deno and Bun.",
   "repository": {
     "type": "git",
-    "url": "https://github.com/sioakim/periscopiq.com.git",
-    "directory": "packages/sdk-node"
+    "url": "https://github.com/periscopiq/periscopiq-node.git"
   },
   "files": [
     "dist",
@@ -31,16 +30,19 @@
   },
   "scripts": {
     "build": "tsc -b tsconfig.build.json",
-    "prepublishOnly": "pnpm build",
-    "lint": "eslint .",
+    "prepublishOnly": "npm run build",
     "typecheck": "tsc --noEmit",
-    "test": "pnpm --filter @periscopiq/schemas build && pnpm build && vitest run",
-    "test:ci": "pnpm --filter @periscopiq/schemas build && pnpm build && vitest run --reporter=default --reporter=json --outputFile=test-results/results.json"
+    "test": "vitest run",
+    "test:ci": "npm run build && npm run typecheck && vitest run"
   },
   "devDependencies": {
-    "@periscopiq/config": "workspace:*",
-    "@periscopiq/schemas": "workspace:*",
     "@types/node": "^26.6.11",
-    "vitest": "4.1.12"
+    "typescript": "^5.9.0",
+    "vitest": "4.1.12",
+    "zod": "4.6.7"
+  },
+  "homepage": "https://github.com/periscopiq/periscopiq-node#readme",
+  "bugs": {
+    "url": "https://github.com/periscopiq/periscopiq-node/issues"
   }
 }

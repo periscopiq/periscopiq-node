@@ -9,5 +9,5 @@
     "tsBuildInfoFile": "./dist/.tsbuildinfo",
     "types": []
   },
-  "exclude": ["src/**/*.test.ts"]
+  "include": ["src"]
 }

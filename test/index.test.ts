@@ -1,8 +1,8 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { validateBatch } from "@periscopiq/schemas";
-import { createClient, type WaitUntil } from "./index";
+import { validateBatch } from "./vendor/schemas";
+import { createClient, type WaitUntil } from "../src/index";
 
 const config = {
   appId: "app_test000000000000000000000000",
