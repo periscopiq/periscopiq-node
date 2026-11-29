@@ -8,6 +8,7 @@ buffered in memory only, and never persisted.
 
 This package does not provide automatic framework instrumentation. Send only reviewed, aggregate
 server outcomes; never send user identifiers, IP addresses, raw URLs or free text.
+Nothing is stored on an end-user device, and no end-user identifier is sent by default.
 
 ## Install
 
