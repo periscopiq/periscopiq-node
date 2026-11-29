@@ -4,8 +4,26 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const forbiddenApis: Array<{ name: string; pattern: RegExp }> = [
-  { name: "browser or native storage", pattern: /\b(?:localStorage|sessionStorage|indexedDB|AsyncStorage)\b/ },
+  {
+    name: "browser or native storage",
+    pattern:
+      /\b(?:localStorage|sessionStorage|indexedDB|IDBDatabase|AsyncStorage|UserDefaults|SharedPreferences|Keychain|cookieStore|localforage)\b/,
+  },
   { name: "document.cookie", pattern: /\bdocument\s*(?:\?\.)?\s*\.\s*cookie\b/ },
+  {
+    name: "browser cache or file storage",
+    pattern:
+      /\b(?:caches|navigator\s*(?:\?\.)?\s*\.\s*storage|showSaveFilePicker|FileSystemWritableFileStream)\b/,
+  },
+  {
+    name: "runtime filesystem persistence",
+    pattern: /\b(?:Deno\s*\.\s*(?:writeFile|writeTextFile)|Bun\s*\.\s*write)\s*\(/,
+  },
+  {
+    name: "filesystem module",
+    pattern:
+      /\b(?:from\s*|import\s*\(|require\s*\()\s*["'](?:node:)?fs(?:\/promises)?["']/,
+  },
   {
     name: "filesystem persistence",
     pattern:
@@ -63,9 +81,22 @@ describe("production privacy policy", () => {
   it("detects planted forbidden API snippets", () => {
     const plantedSnippets = [
       'localStorage.getItem("accountId")',
+      'sessionStorage.setItem("state", value)',
+      'indexedDB.open("state")',
+      'navigator.storage.persist()',
+      'caches.open("state")',
+      "showSaveFilePicker()",
+      'Deno.writeTextFile("state.json", value)',
+      'Bun.write("state.json", value)',
+      "UserDefaults.standard.set(value, forKey: key)",
+      "SharedPreferences.Editor editor",
+      "cookieStore.set(cookie)",
       "document.cookie = account",
       'fs.writeFileSync("account.json", account)',
       'import { writeFile } from "node:fs/promises"',
+      'import * as files from "node:fs"',
+      'const files = await import("node:fs/promises")',
+      'const files = require("fs")',
     ];
 
     for (const snippet of plantedSnippets) {

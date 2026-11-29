@@ -5,11 +5,71 @@ const NAME = /^[a-z][a-z0-9_.]{0,63}$/;
 const SEMVER =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const PARAM_KEY = /^[A-Za-z][A-Za-z0-9_.-]{0,31}$/;
+const FORBIDDEN_PARAM_KEY_PARTS = new Set([
+  "account",
+  "adid",
+  "address",
+  "advertising",
+  "authorization",
+  "cookie",
+  "country",
+  "customer",
+  "device",
+  "email",
+  "gaid",
+  "geo",
+  "geolocation",
+  "given",
+  "family",
+  "first",
+  "fullname",
+  "id",
+  "idfa",
+  "identifier",
+  "ip",
+  "jwt",
+  "key",
+  "latitude",
+  "location",
+  "locale",
+  "longitude",
+  "last",
+  "postal",
+  "region",
+  "name",
+  "password",
+  "person",
+  "phone",
+  "query",
+  "search",
+  "secret",
+  "session",
+  "text",
+  "token",
+  "trace",
+  "url",
+  "user",
+  "username",
+  "uuid",
+  "surname",
+  "birthdate",
+  "dob",
+  "timezone",
+  "zip",
+  "error",
+  "message",
+  "comment",
+  "description",
+  "input",
+  "form",
+]);
 const UNIT = /^[a-z][a-z0-9_]{0,15}$/;
 const MAX_EVENTS = 100;
 const MAX_BATCH_BYTES = 64 * 1024;
 const MAX_BUFFERED_BATCHES = 10;
 const MAX_ATTEMPTS = 5;
+const REQUEST_TIMEOUT_MS = 10_000;
+const MAX_RETRY_DELAY_MS = 30_000;
 
 type ParamValue = string | number | boolean;
 type EventOptions = { ts?: number; params?: Record<string, ParamValue> };
@@ -63,6 +123,27 @@ function badNumber(value: number): boolean {
   );
 }
 
+function identifierLike(value: string): boolean {
+  const digits = value.replace(/\D/g, "");
+  return (
+    /\d{7,}/.test(value) ||
+    (digits.length >= 7 && /^[\d._-]+$/.test(value)) ||
+    /^(?:\d{1,3}\.){3}\d{1,3}$/.test(value) ||
+    /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(
+      value,
+    )
+  );
+}
+
+function safeParamKey(key: string): boolean {
+  const parts = key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().split(/[_.-]+/);
+  return PARAM_KEY.test(key) && parts.every((part) => !FORBIDDEN_PARAM_KEY_PARTS.has(part));
+}
+
+function safeParamValue(value: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(value) && !identifierLike(value);
+}
+
 function validateOptions(options: InitOptions): Config {
   const optionKeys = [
     "appId",
@@ -76,7 +157,10 @@ function validateOptions(options: InitOptions): Config {
     "deviceClass",
     "debug",
   ];
-  if (!isRecord(options) || Object.keys(options).some((key) => !optionKeys.includes(key))) {
+  if (
+    !isRecord(options) ||
+    Reflect.ownKeys(options).some((key) => typeof key !== "string" || !optionKeys.includes(key))
+  ) {
     throw new TypeError("unknown SDK option");
   }
   if (!APP_ID.test(options.appId)) throw new TypeError("invalid appId");
@@ -85,8 +169,15 @@ function validateOptions(options: InitOptions): Config {
   }
   if (!SEMVER.test(options.appVersion)) throw new TypeError("invalid appVersion");
   const endpoint = options.endpoint ?? "https://ingest.periscopiq.com/v1/ingest";
+  if (typeof endpoint !== "string") throw new TypeError("invalid endpoint");
   const endpointUrl = new URL(endpoint);
-  if (endpointUrl.protocol !== "https:" || endpointUrl.username || endpointUrl.password) {
+  if (
+    endpointUrl.protocol !== "https:" ||
+    !endpointUrl.hostname ||
+    endpointUrl.username ||
+    endpointUrl.password ||
+    endpointUrl.hash
+  ) {
     throw new TypeError("invalid endpoint");
   }
   const environment = options.environment ?? "production";
@@ -101,10 +192,7 @@ function validateOptions(options: InitOptions): Config {
   if (!Number.isSafeInteger(osMajor) || osMajor < 0 || osMajor > 999) {
     throw new TypeError("invalid osMajor");
   }
-  const locale = options.locale ?? "und";
-  if (!/^[a-z]{2,3}(?:-[A-Za-z]{2,4}){0,3}$/.test(locale)) {
-    throw new TypeError("invalid locale");
-  }
+  const locale = normalizeLocale(options.locale ?? "und");
   const deviceClass = options.deviceClass ?? "other";
   if (!["phone", "tablet", "desktop", "tv", "watch", "headset", "other"].includes(deviceClass)) {
     throw new TypeError("invalid deviceClass");
@@ -126,17 +214,38 @@ function validateOptions(options: InitOptions): Config {
   };
 }
 
+function normalizeLocale(locale: string): string {
+  if (typeof locale !== "string" || !/^[A-Za-z]{2,3}(?:-[A-Za-z]{2,4}){0,3}$/.test(locale)) {
+    throw new TypeError("invalid locale");
+  }
+  const [language, ...subtags] = locale.split("-");
+  return [
+    language!.toLowerCase(),
+    ...subtags.map((subtag, index) => {
+      if (index === 0 && /^[A-Za-z]{4}$/.test(subtag)) {
+        return `${subtag[0]!.toUpperCase()}${subtag.slice(1).toLowerCase()}`;
+      }
+      if (/^[A-Za-z]{2}$/.test(subtag)) return subtag.toUpperCase();
+      return subtag.toLowerCase();
+    }),
+  ].join("-");
+}
+
 function retryDelay(attempt: number): number {
-  return Math.floor(Math.random() * Math.min(500 * 2 ** (attempt - 1), 30_000));
+  return Math.floor(Math.random() * Math.min(500 * 2 ** (attempt - 1), MAX_RETRY_DELAY_MS));
 }
 
 function retryAfterMs(response: Response): number | undefined {
   const value = response.headers.get("retry-after");
   if (value === null) return undefined;
   const seconds = Number(value);
-  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(seconds * 1000, MAX_RETRY_DELAY_MS);
+  }
   const date = Date.parse(value);
-  return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
+  return Number.isNaN(date)
+    ? undefined
+    : Math.min(MAX_RETRY_DELAY_MS, Math.max(0, date - Date.now()));
 }
 
 function wait(ms: number): Promise<void> {
@@ -148,6 +257,8 @@ export class PeriscopIQClient {
   private readonly events: WireEvent[] = [];
   private stopped = false;
   private closing = false;
+  private optOutVersion = 0;
+  private activeRequest: AbortController | undefined;
   private flushing: Promise<void> | undefined;
   private readonly processHooks: ShutdownProcess | undefined;
   private readonly beforeExit: (() => void) | undefined;
@@ -181,16 +292,15 @@ export class PeriscopIQClient {
   }
 
   value(name: string, value: number, options?: EventOptions & { unit?: string }): void {
-    if (badNumber(value)) return this.diagnostic("bad value");
-    if (options?.unit !== undefined && !UNIT.test(options.unit)) {
-      return this.diagnostic("bad unit");
-    }
-    this.enqueue("value", name, options, value, options?.unit);
+    if (typeof value !== "number" || badNumber(value)) return this.diagnostic("bad value");
+    this.enqueue("value", name, options, value);
   }
 
   optOut(): void {
     this.stopped = true;
+    this.optOutVersion += 1;
     this.events.length = 0;
+    this.activeRequest?.abort();
   }
 
   optIn(): void {
@@ -219,35 +329,76 @@ export class PeriscopIQClient {
     value?: number,
     unit?: string,
   ): void {
+    try {
+      this.enqueueValidated(type, name, options, value, unit);
+    } catch {
+      this.diagnostic("invalid event");
+    }
+  }
+
+  private enqueueValidated(
+    type: EventType,
+    name: string,
+    options: EventOptions & { unit?: string },
+    value?: number,
+    unit?: string,
+  ): void {
     if (this.stopped || this.closing) return;
-    if (!NAME.test(name) || name.startsWith("app.")) return this.diagnostic("bad name");
+    if (
+      typeof name !== "string" ||
+      !NAME.test(name) ||
+      name.startsWith("app.") ||
+      identifierLike(name)
+    ) {
+      return this.diagnostic("bad name");
+    }
     const optionKeys = type === "value" ? ["ts", "params", "unit"] : ["ts", "params"];
-    if (!isRecord(options) || Object.keys(options).some((key) => !optionKeys.includes(key))) {
+    if (
+      !isRecord(options) ||
+      Reflect.ownKeys(options).some((key) => typeof key !== "string" || !optionKeys.includes(key))
+    ) {
       return this.diagnostic("bad event option");
+    }
+    const requestedUnit = options.unit;
+    if (type === "value" && requestedUnit !== undefined) {
+      if (typeof requestedUnit !== "string" || !UNIT.test(requestedUnit)) {
+        return this.diagnostic("bad unit");
+      }
+      unit = requestedUnit;
     }
     const ts = options.ts ?? Math.floor(Date.now() / 60_000) * 60;
     if (!Number.isSafeInteger(ts) || ts < 0 || ts > 253_402_300_799 || ts % 60 !== 0) {
       return this.diagnostic("bad ts");
     }
     const params = options.params;
-    if (
-      params !== undefined &&
-      (!isRecord(params) ||
-        Object.keys(params).length > 10 ||
-        Object.entries(params).some(
-          ([key, item]) =>
-            !PARAM_KEY.test(key) ||
-            key.trim() !== key ||
-            (typeof item === "string" && item.length > 100) ||
-            (typeof item === "number" && badNumber(item)) ||
-            (typeof item !== "string" && typeof item !== "number" && typeof item !== "boolean"),
-        ))
-    ) {
-      return this.diagnostic("bad params");
+    let safeParams: Record<string, ParamValue> | undefined;
+    if (params !== undefined && !isRecord(params)) return this.diagnostic("bad params");
+    if (params !== undefined) {
+      const ownKeys = Reflect.ownKeys(params);
+      if (ownKeys.length > 10) return this.diagnostic("bad params");
+      safeParams = {};
+      for (const key of ownKeys) {
+        if (typeof key !== "string") return this.diagnostic("bad params");
+        const descriptor = Object.getOwnPropertyDescriptor(params, key);
+        if (descriptor === undefined || !descriptor.enumerable || !("value" in descriptor)) {
+          return this.diagnostic("bad params");
+        }
+        const item: unknown = descriptor.value;
+        if (
+          !safeParamKey(key) ||
+          key.trim() !== key ||
+          (typeof item === "string" && (item.length > 100 || !safeParamValue(item))) ||
+          (typeof item === "number" && badNumber(item)) ||
+          (typeof item !== "string" && typeof item !== "number" && typeof item !== "boolean")
+        ) {
+          return this.diagnostic("bad params");
+        }
+        safeParams[key] = item;
+      }
     }
     if (type === "value" && value === undefined) return this.diagnostic("bad value");
     const entry: WireEvent = { type, name, ts };
-    if (params !== undefined) entry.params = params;
+    if (safeParams !== undefined) entry.params = safeParams;
     if (value !== undefined) entry.value = value;
     if (unit !== undefined) entry.unit = unit;
     this.events.push(entry);
@@ -288,42 +439,60 @@ export class PeriscopIQClient {
       }
       this.events.splice(0, batchEvents.length);
       const idempotencyKey = crypto.randomUUID();
+      const optOutVersion = this.optOutVersion;
       for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
-        if (this.stopped) break;
+        if (this.stopped || optOutVersion !== this.optOutVersion) break;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+        this.activeRequest = controller;
+        let response: Response;
         try {
-          const response = await fetch(this.config.endpoint, {
+          response = await fetch(this.config.endpoint, {
             method: "POST",
             headers: {
               authorization: `Bearer ${this.config.ingestKey}`,
               "content-type": "application/json",
               "idempotency-key": idempotencyKey,
             },
+            redirect: "error",
+            signal: controller.signal,
             body: payload,
           });
-          if (response.status === 202) break;
-          if (response.status === 401) {
-            this.stopped = true;
-            this.events.length = 0;
-            this.diagnostic("bad key");
-            break;
-          }
-          if (attempt < MAX_ATTEMPTS && (response.status === 429 || response.status >= 500)) {
-            await wait(
-              response.status === 429
-                ? (retryAfterMs(response) ?? retryDelay(attempt))
-                : retryDelay(attempt),
-            );
-            continue;
-          }
-          this.diagnostic("batch dropped");
-          break;
         } catch {
-          if (attempt < MAX_ATTEMPTS) {
+          clearTimeout(timeout);
+          if (this.activeRequest === controller) this.activeRequest = undefined;
+          if (attempt < MAX_ATTEMPTS && !this.stopped && optOutVersion === this.optOutVersion) {
             await wait(retryDelay(attempt));
             continue;
           }
-          this.diagnostic("batch dropped");
+          if (!this.stopped && optOutVersion === this.optOutVersion) {
+            this.diagnostic("batch dropped");
+          }
+          break;
         }
+        clearTimeout(timeout);
+        if (this.activeRequest === controller) this.activeRequest = undefined;
+        void response.body?.cancel().catch(() => undefined);
+        if (response.status === 202) break;
+        if (response.status === 401) {
+          this.stopped = true;
+          this.events.length = 0;
+          this.diagnostic("bad key");
+          break;
+        }
+        if (
+          attempt < MAX_ATTEMPTS &&
+          (response.status === 408 || response.status === 429 || response.status >= 500)
+        ) {
+          await wait(
+            response.status === 429
+              ? (retryAfterMs(response) ?? retryDelay(attempt))
+              : retryDelay(attempt),
+          );
+          continue;
+        }
+        this.diagnostic("batch dropped");
+        break;
       }
     }
   }
