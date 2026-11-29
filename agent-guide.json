@@ -1,0 +1,52 @@
+{
+  "$comment": "Input for scripts/generate-sdk-agent-guide.mjs. AGENTS.md and llms.txt are generated from this file plus docs/sdk/spec.md; edit this file, never the outputs.",
+  "sdk": "node",
+  "title": "PeriscopIQ Node SDK (@periscopiq/node)",
+  "platform": "Node.js / Cloudflare Workers / Deno / Bun",
+  "package": "@periscopiq/node",
+  "summary": "Runtime-agnostic Zero-ID server SDK with no runtime dependencies. Events are buffered only in memory and sent as batch.v1 envelopes.",
+  "privacyModes": ["zero_id"],
+  "install": {
+    "commands": ["npm install @periscopiq/node"],
+    "notes": [
+      "Zero runtime dependencies; use the SDK only in trusted server runtimes, never in browser or mobile bundles.",
+      "Keep the server ingest key in server-side secret management; never expose it to clients."
+    ]
+  },
+  "configure": {
+    "function": "createClient",
+    "alias": "configure",
+    "snippet": "import { createClient } from \"@periscopiq/node\";\n\nconst analytics = createClient({\n  appId: \"app_YOUR_APP_ID\",\n  ingestKey: \"YOUR_SERVER_INGEST_KEY\",\n  appVersion: \"1.0.0\",\n});",
+    "options": [
+      ["appId", "Required. `app_` + 8–64 characters from the dashboard."],
+      ["ingestKey", "Required. A write-only server ingest key, supplied by the app owner."],
+      ["appVersion", "Required. Semantic version of the application, supplied by the integrator."],
+      ["environment", "`production` (default), `testflight` or `debug`."],
+      ["endpoint", "Override for the HTTPS ingest endpoint; normally omitted."],
+      ["batchSize", "Integer 1–100."],
+      ["locale", "Defaults to `und` (undetermined); this is not inferred from a request."],
+      ["deviceClass", "Defaults to `other` (unavailable server device context)."],
+      ["osMajor", "Defaults to `0` (unavailable server OS context)."],
+      ["debug", "`true` suppresses network sends and emits bounded diagnostics."]
+    ],
+    "notes": [
+      "Never invent an app ID or ingest key, commit a real key, or use an ingest key in a client bundle.",
+      "Call `createClient` once per app instance and send only reviewed, aggregate server outcomes.",
+      "The Node SDK supports Zero-ID only; do not attach end-user identifiers, IP addresses, or request data."
+    ]
+  },
+  "methods": ["configure", "view", "feature", "event", "value", "flush", "optOut", "optIn"],
+  "extras": [
+    "`flush(waitUntil?)` returns a promise; pass it to the edge request's `waitUntil` callback to extend the invocation lifetime.",
+    "Node clients flush on `beforeExit`. Call `shutdown()` during orderly shutdown when delivery must be awaited explicitly.",
+    "Never forward end-user IP addresses or identifiers, request headers, raw URLs, free text, or error messages. Read `docs/sdk/server.md` before adding server instrumentation."
+  ],
+  "examplePlan": {
+    "description": "A backend service reporting bounded purchase and job outcomes.",
+    "events": [
+      { "method": "event", "name": "purchase_completed", "params": { "plan": "pro" } },
+      { "method": "event", "name": "job_completed", "params": { "queue": "email" } },
+      { "method": "value", "name": "job_duration", "value": 2.5, "unit": "s" }
+    ]
+  }
+}
